@@ -18,15 +18,93 @@ Phone logs video + IMU + timestamps (OpenCamera Sensors) → laptop runs the ful
 - Matplotlib — plots
 - Streamlit — interface
 
-## Setup
-```bash
-git clone <repo-url>
+## Getting started from a fresh clone
+
+Git holds only the code, the marker images and the survey (`data/markers.csv`, `data/room.md`). The recordings, the
+camera calibration and every generated result are git-ignored (`data/`, `outputs/`, `*.mp4`, `*.npz`, `venv/`), so
+**a fresh clone cannot run anything until you do steps 1-6 below.** Commands are for Windows PowerShell from the repository
+root (developed and checked on Windows with Python 3.14; use the same Python 3.14 so the pinned `requirements.txt` installs).
+
+### 1. Clone and create the environment
+```powershell
+git clone https://github.com/202301107/visual-inertial-slam.git
 cd visual-inertial-slam
-python -m venv venv && venv\Scripts\activate      # Windows
+python -m venv venv
+venv\Scripts\Activate.ps1          # in cmd.exe: venv\Scripts\activate.bat
 pip install -r requirements.txt
 ```
-`data/`, `outputs/`, `venv/`, `*.mp4` and `*.npz` are git-ignored: recordings, calibration and every generated result live
-only on the machine that produced them.
+
+### 2. Put the shared data folder in place
+Download the data from Google Drive: <https://drive.google.com/file/d/1x5G3jU9u7GM7kDbupLVszocUwWr8i86A/view?usp=sharing> (about 0.9 GB; it is not on GitHub). It is a single file, so if it is a zip, extract it first. Copy its contents into the cloned `data/` folder
+(`markers.csv` and `room.md` are already there) so the layout is exactly:
+```
+data/
+  markers.csv, room.md                 (from git)
+  recordings/calib_video.mp4           checkerboard video for the camera calibration
+  all runs/run 1 ... run 5             original recordings
+  all runs/rerun 1, rerun 2, rerun 5   re-recordings
+```
+Folder names matter (the commands below use them, including the spaces). Each run folder holds the phone video and the
+IMU/timestamp CSVs (they may sit in a timestamped subfolder; the loader finds them).
+
+### 3. Camera calibration (once)
+```powershell
+python cam_calib.py data/recordings/calib_video.mp4 --square 0.025 --step 2
+```
+Writes `calibration.npz` in the repository root (26 images, 0.522 px on the fit set; fx 1023.1). Use exactly these arguments:
+the defaults (`--step 10`) give a different focal length (1159.8 px).
+
+### 4. Process every run: detection and marker-free trajectory
+```powershell
+foreach ($r in "run 1","run 2","run 3","run 4","run 5","rerun 1","rerun 2","rerun 5") {
+    python -m src.detection.detect_run "data/all runs/$r"      # outputs/<run>_detections.npz
+    python -m src.run_trajectory "data/all runs/$r"            # outputs/<run>_traj.csv/.png  (2-6 min per run)
+}
+```
+
+### 5. Build the marker maps
+The pooled map (all five original runs, also writes `marker_map_prior.json`), the leave-one-out maps used so a run is never
+evaluated against a map that contains it, and the leave-a-run-and-its-rerun-out maps:
+```powershell
+$R = "data/all runs"
+python -m src.mapping.marker_map "$R/run 1" "$R/run 2" "$R/run 3" "$R/run 4" "$R/run 5" --out outputs/marker_map.json --use-priors
+foreach ($n in 1..5) {
+    $others = 1..5 | Where-Object { $_ -ne $n } | ForEach-Object { "$R/run $_" }
+    python -m src.mapping.marker_map @others --out "outputs/marker_map_excl_run$n.json"
+}
+python -m src.mapping.marker_map "$R/run 2" "$R/run 3" "$R/run 4" "$R/run 5" "$R/rerun 2" --out outputs/marker_map_excl_pair1.json
+python -m src.mapping.marker_map "$R/run 1" "$R/run 3" "$R/run 4" "$R/run 5" "$R/rerun 1" --out outputs/marker_map_excl_pair2.json
+python -m src.mapping.marker_map "$R/run 1" "$R/run 2" "$R/run 3" "$R/run 4" "$R/rerun 1" "$R/rerun 2" --out outputs/marker_map_excl_pair5.json
+```
+Step 4 must be finished first (mapping needs every run's detections and trajectory). Each map takes 2-4 minutes.
+
+### 6. Run the experiments (produces the results the interface shows)
+```powershell
+$R  = "data/all runs"
+$GT = "2.9,3.25;0.5,3.25;0.5,0.25"      # taped L path in room metres (data/room.md)
+$NOTE = "measured against run 1's taped path, which this run approximated but did not follow exactly: same start point, but its turning and end points were re-walked rather than re-taped and the deviation was not measured, so the taped-path rows include unmeasured route deviation as well as estimator error."
+
+python -m src.run_slam "$R/run 1" --map outputs/marker_map_excl_run1.json --gt-path $GT
+python -m src.run_baselines "$R/run 1" --map outputs/marker_map_excl_run1.json --gt-path $GT
+python -m src.run_loop_closure "$R/run 3"
+python -m src.run_relocalization "$R/run 4" --map outputs/marker_map_excl_run4.json
+python -m src.run_ablation "$R/run 3"                         # about 7 min
+python -m src.run_marker_loss "$R/run 2" --map outputs/marker_map_excl_run2.json
+python -m src.run_marker_loss "$R/run 2" --map outputs/marker_map_excl_pair2.json --out-name run2_markerloss_pair2 --gt-path $GT --gt-note $NOTE
+python -m src.run_marker_loss "$R/rerun 2" --map outputs/marker_map_excl_pair2.json --out-name rerun2_markerloss --gt-path $GT
+python -m src.run_difficult "$R/run 5" --baseline "$R/run 1" --map outputs/marker_map_excl_run5.json --baseline-map outputs/marker_map_excl_run1.json
+python -m src.run_pair_eval
+```
+Steps 3-6 take about 1.2 h in total on a laptop. The pipeline is deterministic: the result files (`outputs/*.md`, `marker_map*.json`,
+`*_traj.csv`) come out identical to the ones the report quotes (`docs/technical_report.md`, Appendix B).
+A teammate who already has a finished `outputs/` folder can copy it in and skip steps 4-6 (step 3 is still needed for `calibration.npz`).
+
+### 7. Open the interface
+```powershell
+streamlit run src/interface/app.py
+```
+Then open <http://localhost:8501> (Streamlit prints the exact address; it normally opens the browser itself). Leave the terminal open
+while you use it; press Enter if it asks for an email. The app needs `calibration.npz`, the run folders and the files in `outputs/`.
 
 ## Pipeline
 `acquisition → detection → odometry + IMU → estimation (pose graph) → mapping → interface`
@@ -57,20 +135,18 @@ Room frame: origin at the S/E wall corner, X toward N, Y toward W, Z up. Taped p
 Original runs 2 and 5 are one-way and roughly L-shaped with the same start, but their turning/end points were re-walked,
 not re-taped; any taped-path error for them is measured against run 1's path and marked †.
 
-## Running it
-```bash
-python cam_calib.py data/recordings/calib_video.mp4          # once -> calibration.npz
-python -m src.sanity_check "data/all runs/run 1"             # overlay video + per-marker table
+## Running single stages
+The steps above run everything. To work on one run or one stage (all from the repository root, venv active):
+```powershell
+python -m src.sanity_check "data/all runs/run 1"             # overlay video + per-marker table (optional check)
 python -m src.detection.detect_run "data/all runs/run 1"     # cache detections (+ rejections)
 python -m src.run_trajectory "data/all runs/run 1"           # M4 baseline -> outputs/run_1_traj.csv/.png
-python -m src.mapping.marker_map "data/all runs/run 1" "data/all runs/run 2" ...  --out outputs/marker_map.json [--use-priors]
 python -m src.run_slam "data/all runs/run 1" --map outputs/marker_map_excl_run1.json --gt-path "2.9,3.25;0.5,3.25;0.5,0.25"
-streamlit run src/interface/app.py
 ```
 The mapping CLI needs a detections cache and an M4 trajectory for every run it pools. Pass explicit run folders to build
 leave-one-out maps (`marker_map_excl_runN.json`: without run N; `marker_map_excl_pairN.json`: without a run and its re-recording).
 
-Evaluation scripts (all reuse cached detections and trajectories):
+Evaluation scripts (step 6; all reuse cached detections and trajectories):
 
 | Script | Output |
 |---|---|
@@ -81,6 +157,10 @@ Evaluation scripts (all reuse cached detections and trajectories):
 | `src/run_marker_loss.py` (run 2 / rerun 2) | `run2_markerloss*.md/.png`, `rerun2_markerloss.md/.png` |
 | `src/run_difficult.py` (run 5 vs run 1) | `run5_difficult.md/.png` |
 | `src/run_pair_eval.py` (originals vs reruns, repeatability) | `rerun_evaluation.md`, `rerun_evaluation_paths.png`, `repeatability.png` |
+
+## Documentation
+`docs/system_design.md` (architecture, frames, data flow, calibration, estimation method) and `docs/technical_report.md`
+(formulation, experiments, results, limitations; Appendix B repeats the commands above).
 
 ## Interface
 `streamlit run src/interface/app.py` — pick a run under `data/all runs`; see camera/IMU status; run detection + SLAM (cached
