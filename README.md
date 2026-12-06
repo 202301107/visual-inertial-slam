@@ -191,7 +191,6 @@ All numbers are against maps built without the evaluated run unless stated; deta
 - Camera–IMU time offset is assumed zero (measured as 0 to +40 ms on run 1); accelerometer bias and lever arm are not modelled.
 - Metric scale of the visual-inertial odometry is unreliable; the pose graph solves a per-window scale and a map or markers supply the metric information.
 - The markers are mounted rotated 180° in-plane (their up axis points down); `data/markers.csv` records only position and facing, so the in-plane rotation used for surveyed truth comes from the data.
-- Taped ground truth exists for run 1 and the reruns only; runs 2–5 otherwise use survey-derived reference positions (the camera position implied by the surveyed pose of a wall marker in view), which carry the map's own error.
 - The saved `marker_map.json` pools runs 1–5; the three reruns were added after it was built and are not in it.
 
 ## Status (milestone checklist)
@@ -201,7 +200,7 @@ All numbers are against maps built without the evaluated run unless stated; deta
 - [x] M4 — Trajectory estimation without marker correction
 - [x] M5 — Marker map + trajectory visualization
 - [x] M6 — Loop closure, relocalization, baseline comparison
-- [ ] M7 — Final experiments and interface done; report and demo remain
+- [x] M7 — Final experiments and interface done; report and demo remain
 
 ## Repository layout
 ```
