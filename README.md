@@ -211,3 +211,7 @@ src/run_*.py, src/sanity_check.py      command-line entry points
 data/                                  recordings and survey (git-ignored)
 outputs/                               generated results, caches, maps (git-ignored)
 ```
+
+## Demonstration video
+
+[Watch on Google Drive](https://drive.google.com/file/d/1aDWTPbptBvEsVb6z9ATr7fLzj6JG6txZ/view?usp=sharing)
